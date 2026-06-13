@@ -38,6 +38,8 @@ final class ActionExecutor {
                 try openFileURL(URL(fileURLWithPath: NSString(string: path).expandingTildeInPath), title: item.title)
             case let .openURL(rawValue):
                 try openWebURL(rawValue, title: item.title)
+            case let .openURLInBrowser(url, _, _):
+                try openWebURL(url, title: item.title)
             case .reloadConfig:
                 try configManager.reload()
                 appState.statusMessage = "已重载配置"
@@ -71,11 +73,43 @@ final class ActionExecutor {
     }
 
     private func openWebURL(_ rawValue: String, title: String) throws {
-        guard let url = URL(string: rawValue), NSWorkspace.shared.open(url) else {
+        guard let url = URL(string: rawValue) else {
             throw QuickNavActionError.openFailed(rawValue)
         }
-        appState.statusMessage = "已打开\(title)"
+
+        appState.statusMessage = "正在打开\(title)"
+        openURLWithoutBlockingMainThread(url, title: title)
     }
+
+    /**
+     @name openURLWithoutBlockingMainThread
+     @description 默认浏览器启动或新建标签页时可能短暂阻塞 NSWorkspace.open；这里用 /usr/bin/open 放到后台执行，避免卡住菜单浮层和主线程。
+     */
+    private func openURLWithoutBlockingMainThread(_ url: URL, title: String) {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+            process.arguments = [url.absoluteString]
+            process.terminationHandler = { process in
+                Task { @MainActor in
+                    if process.terminationStatus == 0 {
+                        self?.appState.statusMessage = "已打开\(title)"
+                    } else {
+                        self?.appState.statusMessage = "\(title)失败：无法打开 \(url.absoluteString)"
+                    }
+                }
+            }
+
+            do {
+                try process.run()
+            } catch {
+                Task { @MainActor in
+                    self?.appState.statusMessage = "\(title)失败：\(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
 }
 
 private enum QuickNavActionError: LocalizedError {

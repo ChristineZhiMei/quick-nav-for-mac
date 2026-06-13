@@ -2,6 +2,11 @@ import Foundation
 import QuickNavCore
 
 enum QuickNavUserConfigValidationScenarios {
+    static func defaultMenuOnlyKeepsSettingsEntry() {
+        precondition(DefaultNavigationCatalog.items.map(\.id) == ["menu"])
+        precondition(DefaultNavigationCatalog.items.first?.action == .settings)
+    }
+
     static func decodeMissingThemeAndMenuUsesDefaults() throws {
         let json = """
         {
