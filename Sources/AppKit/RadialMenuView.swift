@@ -88,26 +88,55 @@ struct RadialMenuView: View {
     private func radialItem(_ item: NavigationItem, index: Int) -> some View {
         let position = Self.visualPosition(for: index, total: pageSize, radius: appState.menuRadius)
         let isActive = item.id == state.selectedItemID
+        let tileShape = RoundedRectangle(cornerRadius: CGFloat(DesignTokens.Radius.item), style: .continuous)
 
         return VStack(spacing: 5) {
             ZStack {
-                RoundedRectangle(cornerRadius: CGFloat(DesignTokens.Radius.item), style: .continuous)
-                    .fill(isActive ? palette.accent : palette.row)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: CGFloat(DesignTokens.Radius.item), style: .continuous)
-                            .stroke(isActive ? palette.accent.opacity(0.35) : palette.border, lineWidth: 1)
-                    )
+                if let fullTileImage = item.icon.fullTileImage {
+                    tileShape
+                        .fill(palette.row)
+                        .overlay(
+                            Image(nsImage: fullTileImage)
+                                .resizable()
+                                .scaledToFill()
+                                .frame(width: appState.itemSize, height: appState.itemSize)
+                                .clipShape(tileShape)
+                        )
+                        .transaction { transaction in
+                            transaction.animation = nil
+                        }
+                } else {
+                    tileShape
+                        .fill(isActive ? palette.accent : palette.row)
+                        .overlay(
+                            NavigationIconView(
+                                icon: item.icon,
+                                fallbackSystemImage: item.systemImage,
+                                size: 21,
+                                foreground: isActive ? palette.accentText : palette.textPrimary
+                            )
+                            .frame(width: 24, height: 24)
+                        )
+                }
+
+                tileShape
+                    .stroke(isActive ? palette.accent.opacity(0.75) : palette.border, lineWidth: isActive ? 2 : 1)
                     .shadow(
-                        color: isActive ? palette.accentShadow : .black.opacity(0.25),
-                        radius: isActive ? 16 : 8,
-                        y: isActive ? 8 : 4
+                        color: .black.opacity(0.25),
+                        radius: 8,
+                        y: 4
                     )
 
-                Image(systemName: item.systemImage)
-                    .font(.system(size: 21, weight: .medium))
-                    .foregroundStyle(isActive ? palette.accentText : palette.textPrimary)
+                if item.action.isWebNavigation {
+                    WebNavigationBadge(palette: palette, isActive: isActive)
+                        .offset(
+                            x: appState.itemSize / 2 - 10,
+                            y: appState.itemSize / 2 - 10
+                        )
+                }
             }
             .frame(width: appState.itemSize, height: appState.itemSize)
+            .clipShape(tileShape)
 
             Text(item.title)
                 .font(.system(size: 11, weight: isActive ? .medium : .regular))
@@ -116,9 +145,40 @@ struct RadialMenuView: View {
         }
         .frame(width: 78, height: 82)
         .scaleEffect(isActive ? 1.12 : 1)
-        .animation(.easeOut(duration: DesignTokens.Motion.selectionDuration), value: state.selectedItemID)
-        .animation(.easeOut(duration: 0.08), value: state.currentPageIndex)
+        .animation(.easeOut(duration: DesignTokens.Motion.selectionDuration), value: isActive)
         .offset(x: position.x, y: position.y)
+    }
+}
+
+private struct WebNavigationBadge: View {
+    let palette: ThemePalette
+    let isActive: Bool
+
+    var body: some View {
+        Circle()
+            .fill(isActive ? palette.accent : palette.panel.opacity(0.92))
+            .overlay(
+                Image(systemName: "link")
+                    .font(.system(size: 8, weight: .bold))
+                    .foregroundStyle(isActive ? palette.accentText : palette.textPrimary)
+            )
+            .overlay(
+                Circle()
+                    .stroke(palette.border.opacity(0.9), lineWidth: 1)
+            )
+            .frame(width: 18, height: 18)
+            .shadow(color: .black.opacity(0.18), radius: 3, y: 1)
+    }
+}
+
+private extension NavigationAction {
+    var isWebNavigation: Bool {
+        switch self {
+        case .openURL, .openURLInBrowser:
+            return true
+        case .settings, .openApp, .openFolder, .reloadConfig:
+            return false
+        }
     }
 }
 

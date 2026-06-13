@@ -111,8 +111,7 @@ final class RadialWindowController {
      @link handleMouseEvent
      */
     func finishNavigation() {
-        settleSelectionIfNeeded()
-        closeNavigation(restoreCursorToOrigin: true)
+        closeNavigationAndExecuteSelectionIfNeeded()
     }
 
     /**
@@ -276,8 +275,7 @@ final class RadialWindowController {
             if menuState.selectedItemID == nil {
                 resetNavigationPosition()
             } else {
-                settleSelectionIfNeeded()
-                closeNavigation(restoreCursorToOrigin: true)
+                closeNavigationAndExecuteSelectionIfNeeded()
             }
         case .scrollWheel:
             switchPage(using: event)
@@ -371,16 +369,21 @@ final class RadialWindowController {
     }
 
     /**
-     @name settleSelectionIfNeeded
-     @description 命中任意菜单项时统一回调上层执行动作。
+     @name closeNavigationAndExecuteSelectionIfNeeded
+     @description 先关闭导航并恢复鼠标监听/光标，再执行菜单动作。打开浏览器会切换焦点，如果动作先执行，浮层清理可能被打断。
      */
-    private func settleSelectionIfNeeded() {
+    private func closeNavigationAndExecuteSelectionIfNeeded() {
         guard let selectedItem = currentPageItems().first(where: { $0.id == menuState.selectedItemID }) else {
+            closeNavigation(restoreCursorToOrigin: true)
             return
         }
 
         logger.info("Selected item: \(selectedItem.title, privacy: .public)")
-        onSelectItem(selectedItem)
+        closeNavigation(restoreCursorToOrigin: true)
+
+        Task { @MainActor in
+            onSelectItem(selectedItem)
+        }
     }
 
     private func currentPageItems() -> [NavigationItem] {

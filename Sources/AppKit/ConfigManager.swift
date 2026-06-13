@@ -107,6 +107,20 @@ final class ConfigManager {
         try data.write(to: configFileURL, options: .atomic)
     }
 
+    /**
+     @name saveMenuConfig
+     @description 设置页修改菜单项时写回 config.json，同时保留快捷键和主题配置。
+     */
+    func saveMenuConfig(_ menuConfig: QuickNavMenuConfig) throws {
+        try ensureConfigExists()
+
+        var config = try loadUserConfig()
+        config.menu = menuConfig
+
+        let data = try JSONEncoder.prettyPrinted.encode(config)
+        try data.write(to: configFileURL, options: .atomic)
+    }
+
     private func normalizeConfigFile() throws {
         let config = try loadUserConfig()
         let data = try JSONEncoder.prettyPrinted.encode(config)
@@ -134,11 +148,14 @@ final class ConfigManager {
 }
 
 private extension QuickNavMenuConfig {
-    // 早期默认配置只有 8 项。只有用户配置仍完整等于旧默认目录时，才迁移到新的 10 项默认目录；
-    // 真正自定义过的菜单不自动覆盖。
+    // 早期默认配置有 8 项，上一版 beta 默认配置有 10 项。只有用户配置仍完整等于这些内置目录时，
+    // 才迁移到新的单项“设置”目录；真正自定义过的菜单不自动覆盖。
     var migratingLegacyDefaultMenuItems: QuickNavMenuConfig {
         let legacyDefaultIDs = ["menu", "vscode", "terminal", "projects", "docs", "figma", "browser", "reload"]
-        guard items.map(\.id) == legacyDefaultIDs else {
+        let pagedBetaDefaultIDs = ["menu", "vscode", "terminal", "projects", "docs", "figma", "browser", "downloads", "calendar", "reload"]
+        let itemIDs = items.map(\.id)
+
+        guard itemIDs == legacyDefaultIDs || itemIDs == pagedBetaDefaultIDs else {
             return self
         }
 

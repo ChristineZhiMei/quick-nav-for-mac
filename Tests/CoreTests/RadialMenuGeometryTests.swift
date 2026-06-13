@@ -23,7 +23,10 @@ enum RadialMenuGeometryValidationScenarios {
     }
 
     static func fixedSlotsOnlyHitVisiblePageItems() {
-        let pageItems = Array(DefaultNavigationCatalog.items[8..<10])
+        let pageItems = [
+            NavigationItem(id: "calendar", title: "日历", systemImage: "calendar", action: .openApp(bundleIdentifier: "com.apple.iCal", fallbackPath: nil)),
+            NavigationItem(id: "reload", title: "重载", systemImage: "arrow.clockwise", action: .reloadConfig)
+        ]
 
         let selectedID = RadialMenuGeometry.selectedItemIDInFixedSlots(
             cursorOffset: RadialPoint(x: 0, y: -100),

@@ -19,6 +19,7 @@ final class SettingsWindowController {
     private let configManager: ConfigManager
     private let applyHotKey: (HotKeyConfig) -> Void
     private let applyTheme: (ThemeConfig) -> Void
+    private let applyMenu: (QuickNavMenuConfig) -> Void
 
     // 设置窗口保持复用，避免每次打开都创建新的窗口实例。
     private var window: NSWindow?
@@ -27,12 +28,14 @@ final class SettingsWindowController {
         appState: AppState,
         configManager: ConfigManager,
         applyHotKey: @escaping (HotKeyConfig) -> Void,
-        applyTheme: @escaping (ThemeConfig) -> Void
+        applyTheme: @escaping (ThemeConfig) -> Void,
+        applyMenu: @escaping (QuickNavMenuConfig) -> Void
     ) {
         self.appState = appState
         self.configManager = configManager
         self.applyHotKey = applyHotKey
         self.applyTheme = applyTheme
+        self.applyMenu = applyMenu
     }
 
     /**
@@ -79,7 +82,8 @@ final class SettingsWindowController {
                     }
                 },
                 applyHotKey: applyHotKey,
-                applyTheme: applyTheme
+                applyTheme: applyTheme,
+                applyMenu: applyMenu
             )
         )
         let window = NSWindow(
