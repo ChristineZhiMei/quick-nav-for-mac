@@ -76,6 +76,9 @@ final class QuickNavApplicationCoordinator {
             },
             applyTheme: { [weak self] config in
                 self?.applyThemeConfig(config, shouldSave: true)
+            },
+            applyMenu: { [weak self] config in
+                self?.applyMenuConfig(config, shouldSave: true)
             }
         )
         self.settingsWindowController = settingsWindowController
@@ -199,6 +202,23 @@ final class QuickNavApplicationCoordinator {
         } catch {
             appState.statusMessage = "主题保存失败：\(error.localizedDescription)"
             logger.error("Failed to save theme: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    /**
+     @name applyMenuConfig
+     @description 设置页修改菜单项时更新运行态，并按需写回本地配置。
+     */
+    private func applyMenuConfig(_ config: QuickNavMenuConfig, shouldSave: Bool) {
+        do {
+            if shouldSave {
+                try configManager.saveMenuConfig(config)
+            }
+            appState.applyMenuConfig(config)
+            appState.statusMessage = "菜单已更新"
+        } catch {
+            appState.statusMessage = "菜单保存失败：\(error.localizedDescription)"
+            logger.error("Failed to save menu: \(error.localizedDescription, privacy: .public)")
         }
     }
 }

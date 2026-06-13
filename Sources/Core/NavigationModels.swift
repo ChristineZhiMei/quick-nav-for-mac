@@ -11,19 +11,22 @@ public struct NavigationItem: Codable, Equatable, Identifiable, Sendable {
     public var id: String
     public var title: String
     public var systemImage: String
+    public var icon: NavigationIcon
     public var action: NavigationAction
 
     private enum CodingKeys: String, CodingKey {
         case id
         case title
         case systemImage
+        case icon
         case action
     }
 
-    public init(id: String, title: String, systemImage: String, action: NavigationAction) {
+    public init(id: String, title: String, systemImage: String, icon: NavigationIcon? = nil, action: NavigationAction) {
         self.id = id
         self.title = title
         self.systemImage = systemImage
+        self.icon = icon ?? .systemImage(systemImage)
         self.action = action
     }
 
@@ -32,6 +35,7 @@ public struct NavigationItem: Codable, Equatable, Identifiable, Sendable {
         id = try container.decode(String.self, forKey: .id)
         title = try container.decode(String.self, forKey: .title)
         systemImage = try container.decode(String.self, forKey: .systemImage)
+        icon = try container.decodeIfPresent(NavigationIcon.self, forKey: .icon) ?? .systemImage(systemImage)
 
         // 旧版 config.json 的菜单项没有 action 字段。按 id 回填内置动作，避免架构迁移破坏用户已有配置。
         action = try container.decodeIfPresent(NavigationAction.self, forKey: .action)
@@ -40,12 +44,20 @@ public struct NavigationItem: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+/// 菜单图标来源。systemImage 是 SF Symbols；appIcon 从 .app 读取；customImage 是用户上传后保存的图片路径。
+public enum NavigationIcon: Codable, Equatable, Sendable {
+    case systemImage(String)
+    case appIcon(bundleIdentifier: String?, path: String?)
+    case customImage(String)
+}
+
 /// 菜单项可执行的动作。这里只描述“要做什么”，具体 NSWorkspace/Process 调用由 AppKit 层执行。
 public enum NavigationAction: Codable, Equatable, Sendable {
     case settings
     case openApp(bundleIdentifier: String, fallbackPath: String?)
     case openFolder(String)
     case openURL(String)
+    case openURLInBrowser(url: String, browserBundleIdentifier: String?, browserPath: String?)
     case reloadConfig
 }
 
@@ -130,17 +142,33 @@ public struct QuickNavUserConfig: Codable, Equatable, Sendable {
 /// 内置菜单目录是默认配置的唯一来源，设置页、径向菜单和配置创建都从这里派生。
 public enum DefaultNavigationCatalog {
     public static let items: [NavigationItem] = [
-        .init(id: "menu", title: "菜单", systemImage: "line.3.horizontal", action: .settings),
-        .init(id: "vscode", title: "VS Code", systemImage: "chevron.left.forwardslash.chevron.right", action: .openApp(bundleIdentifier: "com.microsoft.VSCode", fallbackPath: "/Applications/Visual Studio Code.app")),
-        .init(id: "terminal", title: "Terminal", systemImage: "terminal", action: .openApp(bundleIdentifier: "com.apple.Terminal", fallbackPath: "/System/Applications/Utilities/Terminal.app")),
-        .init(id: "projects", title: "项目", systemImage: "folder", action: .openFolder("~/Documents/code")),
-        .init(id: "docs", title: "文档", systemImage: "doc.text", action: .openFolder("~/Documents")),
-        .init(id: "figma", title: "Figma", systemImage: "square.grid.2x2", action: .openApp(bundleIdentifier: "com.figma.Desktop", fallbackPath: nil)),
-        .init(id: "browser", title: "浏览器", systemImage: "safari", action: .openURL("https://www.google.com")),
-        .init(id: "reload", title: "重载", systemImage: "arrow.clockwise", action: .reloadConfig)
+        .init(id: "menu", title: "设置", systemImage: "gearshape", action: .settings)
     ]
 
     public static func action(for id: String) -> NavigationAction? {
-        items.first { $0.id == id }?.action
+        switch id {
+        case "menu":
+            .settings
+        case "vscode":
+            .openApp(bundleIdentifier: "com.microsoft.VSCode", fallbackPath: "/Applications/Visual Studio Code.app")
+        case "terminal":
+            .openApp(bundleIdentifier: "com.apple.Terminal", fallbackPath: "/System/Applications/Utilities/Terminal.app")
+        case "projects":
+            .openFolder("~/Documents/code")
+        case "docs":
+            .openFolder("~/Documents")
+        case "figma":
+            .openApp(bundleIdentifier: "com.figma.Desktop", fallbackPath: nil)
+        case "browser":
+            .openURL("https://www.google.com")
+        case "downloads":
+            .openFolder("~/Downloads")
+        case "calendar":
+            .openApp(bundleIdentifier: "com.apple.iCal", fallbackPath: "/System/Applications/Calendar.app")
+        case "reload":
+            .reloadConfig
+        default:
+            nil
+        }
     }
 }
