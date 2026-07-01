@@ -44,6 +44,19 @@ public struct NavigationItem: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+/// 径向菜单分组。它相当于前端侧边栏里的一个分类页签，每个分组内部再按 8 个槽位分页显示。
+public struct NavigationGroup: Codable, Equatable, Identifiable, Sendable {
+    public var id: String
+    public var name: String
+    public var items: [NavigationItem]
+
+    public init(id: String = "group-\(UUID().uuidString)", name: String, items: [NavigationItem] = []) {
+        self.id = id
+        self.name = name
+        self.items = items
+    }
+}
+
 /// 菜单图标来源。systemImage 是 SF Symbols；appIcon 从 .app 读取；customImage 是用户上传后保存的图片路径。
 public enum NavigationIcon: Codable, Equatable, Sendable {
     case systemImage(String)
@@ -69,7 +82,24 @@ public struct QuickNavMenuConfig: Codable, Equatable, Sendable {
     public var isBackgroundVisible: Bool
     public var backgroundRadius: Double
     public var backgroundOpacity: Double
-    public var items: [NavigationItem]
+    public var groups: [NavigationGroup]
+
+    /// 旧版 QuickNav 是扁平菜单数组。保留这个计算属性是为了让旧调用点和旧测试能逐步迁移到 groups。
+    public var items: [NavigationItem] {
+        get { groups.flatMap(\.items) }
+        set { groups = [NavigationGroup(id: "default", name: "默认", items: newValue)] }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case radius
+        case deadZoneRadius
+        case itemSize
+        case isBackgroundVisible
+        case backgroundRadius
+        case backgroundOpacity
+        case groups
+        case items
+    }
 
     public init(
         radius: Double,
@@ -80,13 +110,33 @@ public struct QuickNavMenuConfig: Codable, Equatable, Sendable {
         backgroundOpacity: Double,
         items: [NavigationItem]
     ) {
+        self.init(
+            radius: radius,
+            deadZoneRadius: deadZoneRadius,
+            itemSize: itemSize,
+            isBackgroundVisible: isBackgroundVisible,
+            backgroundRadius: backgroundRadius,
+            backgroundOpacity: backgroundOpacity,
+            groups: [NavigationGroup(id: "default", name: "默认", items: items)]
+        )
+    }
+
+    public init(
+        radius: Double,
+        deadZoneRadius: Double,
+        itemSize: Double,
+        isBackgroundVisible: Bool,
+        backgroundRadius: Double,
+        backgroundOpacity: Double,
+        groups: [NavigationGroup]
+    ) {
         self.radius = radius
         self.deadZoneRadius = deadZoneRadius
         self.itemSize = itemSize
         self.isBackgroundVisible = isBackgroundVisible
         self.backgroundRadius = backgroundRadius
         self.backgroundOpacity = backgroundOpacity
-        self.items = items
+        self.groups = groups.isEmpty ? [NavigationGroup(id: "default", name: "默认", items: DefaultNavigationCatalog.items)] : groups
     }
 
     public init(from decoder: Decoder) throws {
@@ -98,8 +148,26 @@ public struct QuickNavMenuConfig: Codable, Equatable, Sendable {
         backgroundRadius = try container.decodeIfPresent(Double.self, forKey: .backgroundRadius) ?? DesignTokens.Menu.backgroundRadius
         backgroundOpacity = try container.decodeIfPresent(Double.self, forKey: .backgroundOpacity) ?? DesignTokens.Menu.backgroundOpacity
 
-        let decodedItems = try container.decodeIfPresent([NavigationItem].self, forKey: .items)
-        items = decodedItems?.isEmpty == false ? decodedItems ?? DefaultNavigationCatalog.items : DefaultNavigationCatalog.items
+        if let decodedGroups = try container.decodeIfPresent([NavigationGroup].self, forKey: .groups),
+           !decodedGroups.isEmpty {
+            groups = decodedGroups
+        } else {
+            // 兼容 0.3.x 及更早版本的扁平 items。迁移后运行态只看 groups。
+            let decodedItems = try container.decodeIfPresent([NavigationItem].self, forKey: .items)
+            let items = decodedItems?.isEmpty == false ? decodedItems ?? DefaultNavigationCatalog.items : DefaultNavigationCatalog.items
+            groups = [NavigationGroup(id: "default", name: "默认", items: items)]
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(radius, forKey: .radius)
+        try container.encode(deadZoneRadius, forKey: .deadZoneRadius)
+        try container.encode(itemSize, forKey: .itemSize)
+        try container.encode(isBackgroundVisible, forKey: .isBackgroundVisible)
+        try container.encode(backgroundRadius, forKey: .backgroundRadius)
+        try container.encode(backgroundOpacity, forKey: .backgroundOpacity)
+        try container.encode(groups.isEmpty ? QuickNavMenuConfig.default.groups : groups, forKey: .groups)
     }
 
     public static let `default` = QuickNavMenuConfig(
@@ -109,7 +177,7 @@ public struct QuickNavMenuConfig: Codable, Equatable, Sendable {
         isBackgroundVisible: DesignTokens.Menu.isBackgroundVisible,
         backgroundRadius: DesignTokens.Menu.backgroundRadius,
         backgroundOpacity: DesignTokens.Menu.backgroundOpacity,
-        items: DefaultNavigationCatalog.items
+        groups: [NavigationGroup(id: "default", name: "默认", items: DefaultNavigationCatalog.items)]
     )
 }
 

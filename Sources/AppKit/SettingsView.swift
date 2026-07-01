@@ -11,7 +11,7 @@ import UniformTypeIdentifiers
 
 struct SettingsView: View {
     private enum Layout {
-        static let minWindowWidth: CGFloat = 556
+        static let minWindowWidth: CGFloat = 720
         static let minWindowHeight: CGFloat = 590
         static let sidebarWidth: CGFloat = 190
     }
@@ -29,6 +29,9 @@ struct SettingsView: View {
 
     @State private var selectedSection: SettingsSection = .general
     @State private var menuEditorDraft: MenuItemEditorDraft?
+    @State private var groupEditorDraft: GroupEditorDraft?
+    @State private var deletingGroup: NavigationGroup?
+    @State private var selectedGroupID: String?
     private var palette: ThemePalette { appState.themePalette(for: colorScheme) }
 
     var body: some View {
@@ -48,6 +51,7 @@ struct SettingsView: View {
         .sheet(item: $menuEditorDraft) { draft in
             MenuItemEditorSheet(
                 initialDraft: draft,
+                groups: appState.menuConfig.groups,
                 palette: palette,
                 onCancel: {
                     menuEditorDraft = nil
@@ -55,7 +59,35 @@ struct SettingsView: View {
                 onSave: { savedDraft in
                     saveMenuItem(from: savedDraft)
                     menuEditorDraft = nil
+                },
+                onTransfer: { transferDraft, mode, targetGroupIDs in
+                    transferMenuItem(from: transferDraft, mode: mode, targetGroupIDs: targetGroupIDs)
                 }
+            )
+            .settingsSheetCornerRadius()
+        }
+        .sheet(item: $groupEditorDraft) { draft in
+            GroupEditorSheet(
+                draft: draft,
+                palette: palette,
+                onCancel: {
+                    groupEditorDraft = nil
+                },
+                onSave: { savedDraft in
+                    saveGroup(from: savedDraft)
+                    groupEditorDraft = nil
+                }
+            )
+            .settingsSheetCornerRadius()
+        }
+        .alert(item: $deletingGroup) { group in
+            Alert(
+                title: Text("删除分组"),
+                message: Text("删除“\(group.name)”会同时删除其中的菜单项。"),
+                primaryButton: .destructive(Text("删除")) {
+                    deleteGroup(group)
+                },
+                secondaryButton: .cancel()
             )
         }
     }
@@ -193,15 +225,77 @@ struct SettingsView: View {
 
     private var actionsSection: some View {
         VStack(alignment: .leading, spacing: 12) {
+            if selectedGroupID == nil {
+                groupManagementPage
+            } else {
+                menuItemsPage
+            }
+        }
+    }
+
+    private var groupManagementPage: some View {
+        VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("菜单项")
+                Text("分组配置")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(palette.textPrimary)
 
                 Spacer()
 
                 Button {
-                    menuEditorDraft = MenuItemEditorDraft()
+                    groupEditorDraft = GroupEditorDraft()
+                } label: {
+                    Label("添加分组", systemImage: "folder.badge.plus")
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .tint(palette.accent)
+            }
+
+            groupList
+                .frame(maxWidth: .infinity)
+        }
+    }
+
+    private var menuItemsPage: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                Button {
+                    selectedGroupID = nil
+                } label: {
+                    Label("返回分组", systemImage: "chevron.left")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .tint(palette.accent)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(selectedGroup.name)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+
+                    Text("\(selectedGroup.items.count) 个菜单项")
+                        .font(.system(size: 11))
+                        .foregroundStyle(palette.textMuted)
+                        .lineLimit(1)
+                }
+                .frame(minWidth: 160, maxWidth: .infinity, alignment: .leading)
+
+                Spacer()
+
+                Button {
+                    groupEditorDraft = GroupEditorDraft(group: selectedGroup)
+                } label: {
+                    Label("修改分组名称", systemImage: "pencil")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .tint(palette.accent)
+
+                Button {
+                    menuEditorDraft = MenuItemEditorDraft(groupID: selectedGroup.id)
                 } label: {
                     Label("添加菜单项", systemImage: "plus")
                 }
@@ -209,15 +303,16 @@ struct SettingsView: View {
                 .controlSize(.small)
                 .tint(palette.accent)
             }
+            .frame(height: 34)
 
             List {
-                ForEach(appState.menuConfig.items) { item in
+                ForEach(selectedGroup.items) { item in
                     ActionItemRow(
                         item: item,
                         palette: palette,
                         edit: {
                             if item.action.isCustomEditable {
-                                menuEditorDraft = MenuItemEditorDraft(item: item)
+                                menuEditorDraft = MenuItemEditorDraft(item: item, groupID: selectedGroup.id)
                             }
                         },
                         delete: {
@@ -229,7 +324,7 @@ struct SettingsView: View {
             }
             .listStyle(.inset(alternatesRowBackgrounds: false))
             .scrollContentBackground(.hidden)
-            .frame(height: min(max(CGFloat(appState.menuConfig.items.count) * 48 + 12, 120), 360))
+            .frame(height: min(max(CGFloat(selectedGroup.items.count) * 48 + 12, 160), 390))
             .background(palette.row)
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -237,6 +332,47 @@ struct SettingsView: View {
             )
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
+    }
+
+    private var groupList: some View {
+        List {
+            ForEach(appState.menuConfig.groups) { group in
+                GroupRow(
+                    group: group,
+                    canDelete: appState.menuConfig.groups.count > 1,
+                    palette: palette,
+                    edit: {
+                        selectedGroupID = group.id
+                    },
+                    delete: {
+                        deletingGroup = group
+                    }
+                )
+            }
+            .onMove(perform: moveGroups)
+        }
+        .listStyle(.inset(alternatesRowBackgrounds: false))
+        .scrollContentBackground(.hidden)
+        .frame(height: min(max(CGFloat(appState.menuConfig.groups.count) * 54 + 12, 82), 390))
+        .background(palette.row)
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(palette.border, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
+    private var selectedGroup: NavigationGroup {
+        if let selectedGroupID,
+           let group = appState.menuConfig.groups.first(where: { $0.id == selectedGroupID }) {
+            return group
+        }
+
+        return appState.menuConfig.groups.first ?? NavigationGroup(id: "default", name: "默认", items: DefaultNavigationCatalog.items)
+    }
+
+    private var selectedGroupIndex: Int? {
+        appState.menuConfig.groups.firstIndex(where: { $0.id == selectedGroup.id })
     }
 
     private var advancedSection: some View {
@@ -263,11 +399,45 @@ struct SettingsView: View {
         guard let item = draft.navigationItem else { return }
 
         var config = appState.menuConfig
+        let sourceGroupID = draft.groupID ?? selectedGroup.id
+        guard let sourceIndex = config.groups.firstIndex(where: { $0.id == sourceGroupID }) else { return }
+
         if let editingItemID = draft.editingItemID,
-           let index = config.items.firstIndex(where: { $0.id == editingItemID }) {
-            config.items[index] = item
+           let sourceGroupIndex = config.groups.firstIndex(where: { group in
+               group.items.contains(where: { $0.id == editingItemID })
+           }),
+           let sourceItemIndex = config.groups[sourceGroupIndex].items.firstIndex(where: { $0.id == editingItemID }) {
+            config.groups[sourceGroupIndex].items[sourceItemIndex] = item
         } else {
-            config.items.append(item)
+            config.groups[sourceIndex].items.append(item)
+        }
+
+        selectedGroupID = config.groups[sourceIndex].id
+        applyMenu(config)
+    }
+
+    private func transferMenuItem(from draft: MenuItemEditorDraft, mode: MenuItemTransferMode, targetGroupIDs: Set<String>) {
+        guard let item = draft.navigationItem,
+              let editingItemID = draft.editingItemID,
+              !targetGroupIDs.isEmpty else { return }
+
+        var config = appState.menuConfig
+        guard let sourceGroupIndex = config.groups.firstIndex(where: { group in
+            group.items.contains(where: { $0.id == editingItemID })
+        }),
+        let sourceItemIndex = config.groups[sourceGroupIndex].items.firstIndex(where: { $0.id == editingItemID }) else {
+            return
+        }
+
+        for targetGroupID in targetGroupIDs where targetGroupID != config.groups[sourceGroupIndex].id {
+            guard let targetIndex = config.groups.firstIndex(where: { $0.id == targetGroupID }) else { continue }
+            var copiedItem = item
+            copiedItem.id = "custom-\(UUID().uuidString)"
+            config.groups[targetIndex].items.append(copiedItem)
+        }
+
+        if mode == .move {
+            config.groups[sourceGroupIndex].items.remove(at: sourceItemIndex)
         }
 
         applyMenu(config)
@@ -277,13 +447,51 @@ struct SettingsView: View {
         guard item.action.isCustomEditable else { return }
 
         var config = appState.menuConfig
-        config.items.removeAll { $0.id == item.id }
+        guard let groupIndex = selectedGroupIndex else { return }
+        config.groups[groupIndex].items.removeAll { $0.id == item.id }
         applyMenu(config)
     }
 
     private func moveMenuItems(from source: IndexSet, to destination: Int) {
         var config = appState.menuConfig
-        config.items.move(fromOffsets: source, toOffset: destination)
+        guard let groupIndex = selectedGroupIndex else { return }
+        config.groups[groupIndex].items.move(fromOffsets: source, toOffset: destination)
+        selectedGroupID = config.groups[groupIndex].id
+        applyMenu(config)
+    }
+
+    private func saveGroup(from draft: GroupEditorDraft) {
+        let name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+
+        var config = appState.menuConfig
+        if let editingGroupID = draft.editingGroupID,
+           let index = config.groups.firstIndex(where: { $0.id == editingGroupID }) {
+            config.groups[index].name = name
+            selectedGroupID = config.groups[index].id
+        } else {
+            let group = NavigationGroup(name: name)
+            config.groups.append(group)
+            selectedGroupID = nil
+        }
+
+        applyMenu(config)
+    }
+
+    private func deleteGroup(_ group: NavigationGroup) {
+        var config = appState.menuConfig
+        guard config.groups.count > 1 else { return }
+
+        config.groups.removeAll { $0.id == group.id }
+        if selectedGroupID == group.id {
+            selectedGroupID = nil
+        }
+        applyMenu(config)
+    }
+
+    private func moveGroups(from source: IndexSet, to destination: Int) {
+        var config = appState.menuConfig
+        config.groups.move(fromOffsets: source, toOffset: destination)
         applyMenu(config)
     }
 
@@ -832,6 +1040,196 @@ private struct ActionItemRow: View {
     }
 }
 
+private struct GroupRow: View {
+    let group: NavigationGroup
+    let canDelete: Bool
+    let palette: ThemePalette
+    let edit: () -> Void
+    let delete: () -> Void
+
+    var body: some View {
+        HStack(spacing: 9) {
+            Image(systemName: "line.3.horizontal")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(palette.textMuted)
+                .frame(width: 14)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(group.name)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(palette.textPrimary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                Text("\(group.items.count) 项")
+                    .font(.system(size: 10))
+                    .foregroundStyle(palette.textMuted)
+            }
+
+            Spacer()
+
+            Button(action: edit) {
+                Image(systemName: "pencil")
+                    .frame(width: 22, height: 22)
+            }
+            .buttonStyle(.plain)
+            .help("编辑菜单项")
+
+            Button(action: delete) {
+                Image(systemName: "trash")
+                    .frame(width: 22, height: 22)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.red)
+            .disabled(!canDelete)
+            .opacity(canDelete ? 1 : 0.35)
+            .help("删除")
+        }
+        .frame(height: 38)
+        .padding(.horizontal, 4)
+        .contentShape(Rectangle())
+        .buttonStyle(.plain)
+    }
+}
+
+private struct GroupEditorSheet: View {
+    private enum Layout {
+        static let width: CGFloat = 360
+    }
+
+    @State var draft: GroupEditorDraft
+
+    let palette: ThemePalette
+    let onCancel: () -> Void
+    let onSave: (GroupEditorDraft) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text(draft.editingGroupID == nil ? "添加分组" : "修改分组名称")
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(palette.textPrimary)
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("名称")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(palette.textSecondary)
+
+                TextField("", text: $draft.name, prompt: Text("请输入分组名称"))
+                    .textFieldStyle(.roundedBorder)
+                    .tint(palette.accent)
+            }
+
+            HStack {
+                Spacer()
+
+                Button("取消", action: onCancel)
+                    .keyboardShortcut(.cancelAction)
+                    .buttonStyle(.bordered)
+                    .tint(palette.textSecondary)
+
+                Button(draft.editingGroupID == nil ? "添加" : "保存") {
+                    onSave(draft)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(palette.accent)
+                .keyboardShortcut(.defaultAction)
+                .disabled(draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(22)
+        .frame(width: Layout.width)
+        .background(palette.panel)
+    }
+}
+
+private struct GroupTransferSheet: View {
+    @State var draft: GroupTransferDraft
+
+    let groups: [NavigationGroup]
+    let palette: ThemePalette
+    let onCancel: () -> Void
+    let onConfirm: (GroupTransferDraft) -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text(draft.mode == .copy ? "复制到分组" : "移动到分组")
+                    .font(.title2.weight(.semibold))
+                    .foregroundStyle(palette.textPrimary)
+
+                Spacer()
+            }
+            .padding(.horizontal, 22)
+            .padding(.top, 20)
+            .padding(.bottom, 14)
+
+            Divider()
+                .overlay(palette.border)
+
+            List {
+                ForEach(groups) { group in
+                    Toggle(isOn: selectionBinding(for: group.id)) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(group.name)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(palette.textPrimary)
+                                .lineLimit(1)
+
+                            Text("\(group.items.count) 项")
+                                .font(.system(size: 10))
+                                .foregroundStyle(palette.textMuted)
+                        }
+                    }
+                    .toggleStyle(.checkbox)
+                    .tint(palette.accent)
+                }
+            }
+            .listStyle(.inset(alternatesRowBackgrounds: false))
+            .scrollContentBackground(.hidden)
+            .frame(height: min(max(CGFloat(groups.count) * 44 + 12, 120), 260))
+            .background(palette.surface)
+
+            Divider()
+                .overlay(palette.border)
+
+            HStack {
+                Spacer()
+
+                Button("取消", action: onCancel)
+                    .keyboardShortcut(.cancelAction)
+                    .buttonStyle(.bordered)
+                    .tint(palette.textSecondary)
+
+                Button("确认") {
+                    onConfirm(draft)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(palette.accent)
+                .keyboardShortcut(.defaultAction)
+                .disabled(draft.selectedGroupIDs.isEmpty)
+            }
+            .padding(.horizontal, 22)
+            .padding(.vertical, 14)
+            .background(palette.panel)
+        }
+        .frame(width: 420)
+        .background(palette.panel)
+    }
+
+    private func selectionBinding(for groupID: String) -> Binding<Bool> {
+        Binding(
+            get: { draft.selectedGroupIDs.contains(groupID) },
+            set: { isSelected in
+                if isSelected {
+                    draft.selectedGroupIDs.insert(groupID)
+                } else {
+                    draft.selectedGroupIDs.remove(groupID)
+                }
+            }
+        )
+    }
+}
+
 /// 添加/编辑菜单项的表单弹层。它相当于前端里的受控表单组件：内部维护草稿，点击保存后一次性交给父视图写配置。
 private struct MenuItemEditorSheet: View {
     private enum Layout {
@@ -843,21 +1241,28 @@ private struct MenuItemEditorSheet: View {
     @State private var isSymbolPickerPresented = false
     @State private var isFetchingWebsiteIcon = false
     @State private var websiteIconFetchState: WebsiteIconFetchState?
+    @State private var transferDraft: GroupTransferDraft?
 
+    let groups: [NavigationGroup]
     let palette: ThemePalette
     let onCancel: () -> Void
     let onSave: (MenuItemEditorDraft) -> Void
+    let onTransfer: (MenuItemEditorDraft, MenuItemTransferMode, Set<String>) -> Void
 
     init(
         initialDraft: MenuItemEditorDraft,
+        groups: [NavigationGroup],
         palette: ThemePalette,
         onCancel: @escaping () -> Void,
-        onSave: @escaping (MenuItemEditorDraft) -> Void
+        onSave: @escaping (MenuItemEditorDraft) -> Void,
+        onTransfer: @escaping (MenuItemEditorDraft, MenuItemTransferMode, Set<String>) -> Void
     ) {
         _draft = State(initialValue: initialDraft)
+        self.groups = groups
         self.palette = palette
         self.onCancel = onCancel
         self.onSave = onSave
+        self.onTransfer = onTransfer
     }
 
     var body: some View {
@@ -890,6 +1295,8 @@ private struct MenuItemEditorSheet: View {
                             .tint(palette.accent)
                         }
                     }
+
+                    groupTransferFields
 
                     switch draft.kind {
                     case .app:
@@ -936,6 +1343,24 @@ private struct MenuItemEditorSheet: View {
                 selection: $draft.symbolName,
                 palette: palette
             )
+        }
+        .sheet(item: $transferDraft) { transfer in
+            GroupTransferSheet(
+                draft: transfer,
+                groups: transferTargetGroups,
+                palette: palette,
+                onCancel: {
+                    transferDraft = nil
+                },
+                onConfirm: { confirmed in
+                    onTransfer(draft, confirmed.mode, confirmed.selectedGroupIDs)
+                    transferDraft = nil
+                    if confirmed.mode == .move {
+                        onCancel()
+                    }
+                }
+            )
+            .settingsSheetCornerRadius()
         }
         .onChange(of: draft.kind) { _ in
             normalizeCustomIconSourceIfNeeded()
@@ -990,6 +1415,39 @@ private struct MenuItemEditorSheet: View {
                 .tint(palette.accent)
             }
         }
+    }
+
+    @ViewBuilder
+    private var groupTransferFields: some View {
+        if draft.editingItemID != nil && groups.count > 1 {
+            MenuEditorSection(title: "分组操作", palette: palette) {
+                MenuEditorRow(title: "操作", palette: palette) {
+                    HStack(spacing: 8) {
+                        Button {
+                            transferDraft = GroupTransferDraft(mode: .copy)
+                        } label: {
+                            Label("复制", systemImage: "doc.on.doc")
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(palette.accent)
+                        .disabled(transferTargetGroups.isEmpty || !draft.isValid)
+
+                        Button {
+                            transferDraft = GroupTransferDraft(mode: .move)
+                        } label: {
+                            Label("移动", systemImage: "arrow.right.doc.on.clipboard")
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(palette.accent)
+                        .disabled(transferTargetGroups.isEmpty || !draft.isValid)
+                    }
+                }
+            }
+        }
+    }
+
+    private var transferTargetGroups: [NavigationGroup] {
+        groups.filter { $0.id != draft.groupID }
     }
 
     private var urlFields: some View {
@@ -1337,6 +1795,25 @@ private struct SymbolPickerSheet: View {
 }
 
 /// 菜单项编辑草稿。设置页不直接修改 NavigationItem，而是先把表单字段存在这里，校验通过后再转换为 Core 模型。
+private struct GroupEditorDraft: Identifiable {
+    let id = UUID()
+    var editingGroupID: String?
+    var name = ""
+
+    init() {}
+
+    init(group: NavigationGroup) {
+        editingGroupID = group.id
+        name = group.name
+    }
+}
+
+private struct GroupTransferDraft: Identifiable {
+    let id = UUID()
+    let mode: MenuItemTransferMode
+    var selectedGroupIDs: Set<String> = []
+}
+
 private struct MenuItemEditorDraft: Identifiable {
     static let defaultSymbols = [
         "app", "globe", "link", "safari", "star", "bolt", "folder", "doc.text", "calendar", "terminal",
@@ -1353,6 +1830,9 @@ private struct MenuItemEditorDraft: Identifiable {
 
     // 非 nil 表示正在编辑已有菜单项，保存时用它定位并替换原数组元素。
     var editingItemID: String?
+
+    // 菜单项来源分组。新增时它就是写入分组；编辑时复制/移动会由父设置页按目标分组集合写配置。
+    var groupID: String?
 
     // 当前表单类型。本期只开放 App 和浏览器地址，脚本动作后续再接入。
     var kind: MenuItemKind = .app
@@ -1375,10 +1855,13 @@ private struct MenuItemEditorDraft: Identifiable {
     var symbolName = "globe"
     var customIconPath: String?
 
-    init() {}
+    init(groupID: String? = nil) {
+        self.groupID = groupID
+    }
 
-    init(item: NavigationItem) {
+    init(item: NavigationItem, groupID: String? = nil) {
         editingItemID = item.id
+        self.groupID = groupID
         customTitle = item.title
         symbolName = item.systemImage
 
@@ -1536,6 +2019,21 @@ private enum MenuItemKind: String, CaseIterable, Identifiable {
         switch self {
         case .app: "App"
         case .url: "浏览器地址"
+        }
+    }
+}
+
+/// 编辑菜单项时的跨分组操作。复制类似复制粘贴；移动类似剪切粘贴。
+private enum MenuItemTransferMode: String, CaseIterable, Identifiable {
+    case copy
+    case move
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .copy: "复制到其他分组"
+        case .move: "移动到其他分组"
         }
     }
 }
@@ -1719,6 +2217,15 @@ private extension NavigationAction {
 }
 
 private extension View {
+    @ViewBuilder
+    func settingsSheetCornerRadius() -> some View {
+        if #available(macOS 13.3, *) {
+            presentationCornerRadius(8)
+        } else {
+            self
+        }
+    }
+
     func settingsRowBackground(height: CGFloat = 44, palette: ThemePalette) -> some View {
         self
             .padding(.horizontal, 14)

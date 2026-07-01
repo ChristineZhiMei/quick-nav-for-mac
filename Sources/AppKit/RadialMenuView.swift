@@ -20,24 +20,32 @@ struct RadialMenuView: View {
         appState.themePalette(for: colorScheme)
     }
 
-    private var items: [NavigationItem] {
-        appState.menuConfig.items
+    private var groups: [NavigationGroup] {
+        appState.menuConfig.groups
+    }
+
+    private var currentGroup: NavigationGroup {
+        guard groups.indices.contains(state.currentGroupIndex) else {
+            return groups.first ?? NavigationGroup(id: "empty", name: "默认")
+        }
+
+        return groups[state.currentGroupIndex]
     }
 
     private let pageSize = 8
 
     private var currentPageItems: [NavigationItem] {
         let startIndex = state.currentPageIndex * pageSize
-        guard items.indices.contains(startIndex) else {
+        guard currentGroup.items.indices.contains(startIndex) else {
             return []
         }
 
-        let endIndex = min(startIndex + pageSize, items.count)
-        return Array(items[startIndex..<endIndex])
+        let endIndex = min(startIndex + pageSize, currentGroup.items.count)
+        return Array(currentGroup.items[startIndex..<endIndex])
     }
 
     private var pageCount: Int {
-        max(1, Int(ceil(Double(items.count) / Double(pageSize))))
+        max(1, Int(ceil(Double(currentGroup.items.count) / Double(pageSize))))
     }
 
     /**
@@ -65,13 +73,28 @@ struct RadialMenuView: View {
                 radialItem(item, index: index)
             }
 
-            PageIndicatorView(
-                pageCount: pageCount,
-                currentPageIndex: state.currentPageIndex,
+            RadialStatusIndicatorView(
+                count: pageCount,
+                currentIndex: state.currentPageIndex,
+                axis: .horizontal,
                 palette: palette
             )
             .offset(y: appState.menuRadius + 86)
             .animation(.easeOut(duration: 0.12), value: state.currentPageIndex)
+
+            RadialStatusIndicatorView(
+                count: groups.count,
+                currentIndex: state.currentGroupIndex,
+                axis: .vertical,
+                palette: palette
+            )
+            .offset(x: appState.menuRadius + 86)
+            .animation(.easeOut(duration: 0.12), value: state.currentGroupIndex)
+
+            GroupNameToast(name: currentGroup.name, palette: palette)
+                .opacity(state.isGroupNameVisible ? 1 : 0)
+                .offset(y: -(appState.menuRadius + 86))
+                .animation(.easeOut(duration: 0.12), value: state.isGroupNameVisible)
 
             HiddenCursorDot(palette: palette)
                 .offset(state.cursorOffset)
@@ -182,21 +205,21 @@ private extension NavigationAction {
     }
 }
 
-private struct PageIndicatorView: View {
-    let pageCount: Int
-    let currentPageIndex: Int
+private struct RadialStatusIndicatorView: View {
+    enum Axis {
+        case horizontal
+        case vertical
+    }
+
+    let count: Int
+    let currentIndex: Int
+    let axis: Axis
     let palette: ThemePalette
 
     // 和 iOS 分页控制器类似：只表达当前页位置，不参与鼠标命中。
     var body: some View {
-        if pageCount > 1 {
-            HStack(spacing: 7) {
-                ForEach(0..<pageCount, id: \.self) { index in
-                    Circle()
-                        .fill(index == currentPageIndex ? palette.accent : palette.textMuted.opacity(0.45))
-                        .frame(width: index == currentPageIndex ? 7 : 6, height: index == currentPageIndex ? 7 : 6)
-                }
-            }
+        if count > 1 {
+            dots
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
             .background(.ultraThinMaterial, in: Capsule())
@@ -206,6 +229,47 @@ private struct PageIndicatorView: View {
             )
             .allowsHitTesting(false)
         }
+    }
+
+    @ViewBuilder
+    private var dots: some View {
+        if axis == .horizontal {
+            HStack(spacing: 7) {
+                dotItems
+            }
+        } else {
+            VStack(spacing: 7) {
+                dotItems
+            }
+        }
+    }
+
+    private var dotItems: some View {
+        ForEach(0..<count, id: \.self) { index in
+            Circle()
+                .fill(index == currentIndex ? palette.accent : palette.textMuted.opacity(0.45))
+                .frame(width: index == currentIndex ? 7 : 6, height: index == currentIndex ? 7 : 6)
+        }
+    }
+}
+
+private struct GroupNameToast: View {
+    let name: String
+    let palette: ThemePalette
+
+    var body: some View {
+        Text(name)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(palette.textPrimary)
+            .lineLimit(1)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay(
+                Capsule()
+                    .stroke(palette.border.opacity(0.75), lineWidth: 1)
+            )
+            .allowsHitTesting(false)
     }
 }
 

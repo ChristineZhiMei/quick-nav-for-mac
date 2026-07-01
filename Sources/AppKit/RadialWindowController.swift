@@ -15,15 +15,21 @@ final class RadialMenuState: ObservableObject {
     // 当前红点真正进入图标命中区的菜单项；nil 表示未选中。
     @Published var selectedItemID: String?
 
-    // 当前菜单分页。每页最多 8 个，滚轮上下切换页，不旋转圆环。
+    // 当前菜单分组。它类似前端 tab 的选中索引，垂直滚动只切换这个值。
+    @Published var currentGroupIndex = 0
+
+    // 当前分组内的菜单分页。每页最多 8 个，水平滚动只切换页，不旋转圆环。
     @Published var currentPageIndex = 0
+
+    // 分组名称只在打开菜单和切换分组时短暂出现，避免常驻文字干扰径向命中。
+    @Published var isGroupNameVisible = false
 
     // 红点相对导航中心的视觉偏移，y 轴使用 SwiftUI 坐标系。
     @Published var cursorOffset: CGSize = .zero
 }
 
 @MainActor
-final class RadialWindowController {
+final class RadialWindowController: @unchecked Sendable {
     private let logger = Logger(subsystem: "QuickNav", category: "RadialWindow")
 
     // 设置页会更新这些菜单几何参数，窗口控制器负责在命中算法中使用同一份值。
@@ -38,13 +44,16 @@ final class RadialWindowController {
     // 径向菜单固定为 8 个槽位；最后一页不足 8 个时只渲染实际数量。
     private let pageSize = 8
 
+    // 分组名显示 0.5 秒后自动隐藏。保存 Task 是为了切换很快时取消上一次隐藏计时。
+    private var groupNameVisibilityTask: Task<Void, Never>?
+
     // SwiftUI 视图状态，AppKit 事件只更新这里，不直接操作视图层级。
     private let menuState = RadialMenuState()
 
     // 承载 RadialMenuView 的透明 floating NSPanel。
     private lazy var panel: EscapeKeyPanel = makePanel()
 
-    // 透明全屏窗口，用于给系统设置空光标，增强隐藏光标的稳定性。
+    // 透明全屏窗口，用于给系统设置空光标并接住鼠标事件，避免导航期的点击/滚动落到其它 App。
     private lazy var cursorCaptureWindow: CursorCaptureWindow = makeCursorCaptureWindow()
 
     // 导航打开时的 AppKit 屏幕坐标，关闭/取消时真实光标恢复到这里。
@@ -58,6 +67,12 @@ final class RadialWindowController {
 
     // 应用外鼠标事件监听 token；保证菜单栏 accessory 应用也能持续收到拖动事件。
     private var globalMouseMonitor: Any?
+
+    // CGEventTap 是真正能“吞掉”系统鼠标事件的低层拦截器；只在导航打开时临时启用，避免长期影响普通鼠标行为。
+    private var mouseEventTap: CFMachPort?
+
+    // Event tap 必须挂到 RunLoop 上才会收到事件；保存 source 用于关闭导航时移除。
+    private var mouseEventTapRunLoopSource: CFRunLoopSource?
 
     // 记录当前是否已经请求隐藏光标，避免 hide/show 调用不平衡。
     private var isCursorHidden = false
@@ -86,8 +101,10 @@ final class RadialWindowController {
         cursorDisplayID = displayID(for: mouseLocation)
         dragStartPoint = nil
         menuState.selectedItemID = nil
+        menuState.currentGroupIndex = min(menuState.currentGroupIndex, max(0, appState.menuConfig.groups.count - 1))
         menuState.currentPageIndex = 0
         menuState.cursorOffset = .zero
+        showGroupNameBriefly()
 
         let frame = frameCentered(on: mouseLocation)
 
@@ -97,6 +114,7 @@ final class RadialWindowController {
         NSApp.activate(ignoringOtherApps: true)
         showCursorCaptureWindow()
         hideCursorIfNeeded()
+        keepCursorHidden()
         startMouseTracking()
 
         NSAnimationContext.runAnimationGroup { context in
@@ -138,7 +156,9 @@ final class RadialWindowController {
         showCursorIfNeeded()
         originPoint = nil
         dragStartPoint = nil
+        groupNameVisibilityTask?.cancel()
         menuState.selectedItemID = nil
+        menuState.isGroupNameVisible = false
         menuState.currentPageIndex = 0
         menuState.cursorOffset = .zero
 
@@ -196,7 +216,8 @@ final class RadialWindowController {
             backing: .buffered,
             defer: false
         )
-        window.level = .floating
+        // screenSaver 层级只在导航期短暂使用，确保透明捕获层盖住普通窗口和全屏 Space，作为 event tap 权限不足时的兜底。
+        window.level = .screenSaver
         window.isOpaque = false
         window.backgroundColor = .clear
         window.hasShadow = false
@@ -221,19 +242,34 @@ final class RadialWindowController {
 
     /**
      @name startMouseTracking
-     @description 监听左键/触摸板按下、拖动、松开，以及滚轮分页。普通移动不生效，避免未按住时红点漂移。
+     @description 监听鼠标移动、按下、拖动、松开，以及滚轮分页。CGEventTap 负责拦截事件传给其它 App，NSEvent monitor 作为权限不足时的兜底。
      */
     private func startMouseTracking() {
         stopMouseTracking()
+        startMouseEventTap()
 
-        localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .scrollWheel]) { [weak self] event in
+        let eventMask: NSEvent.EventTypeMask = [
+            .mouseMoved,
+            .leftMouseDown,
+            .leftMouseDragged,
+            .leftMouseUp,
+            .rightMouseDown,
+            .rightMouseDragged,
+            .rightMouseUp,
+            .otherMouseDown,
+            .otherMouseDragged,
+            .otherMouseUp,
+            .scrollWheel
+        ]
+
+        localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: eventMask) { [weak self] event in
             Task { @MainActor in
                 self?.handleMouseEvent(event)
             }
-            return event.type == .scrollWheel ? nil : event
+            return nil
         }
 
-        globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .scrollWheel]) { [weak self] event in
+        globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: eventMask) { [weak self] event in
             Task { @MainActor in
                 self?.handleMouseEvent(event)
             }
@@ -245,6 +281,8 @@ final class RadialWindowController {
      @description 移除 local/global 监听器，防止导航关闭后继续消费鼠标事件。
      */
     private func stopMouseTracking() {
+        stopMouseEventTap()
+
         if let localMouseMonitor {
             NSEvent.removeMonitor(localMouseMonitor)
             self.localMouseMonitor = nil
@@ -257,54 +295,235 @@ final class RadialWindowController {
     }
 
     /**
+     @name startMouseEventTap
+     @description 创建导航期专用 CGEventTap。Control-click 会在较早的输入层被解释成右键，使用 HID tap 才能在其它 App 收到右键菜单事件前吞掉它。
+     */
+    private func startMouseEventTap() {
+        let eventMask = MouseTrackingEventKind.cgEventMask
+        let userInfo = Unmanaged.passUnretained(self).toOpaque()
+
+        guard let eventTap = CGEvent.tapCreate(
+            tap: .cghidEventTap,
+            place: .headInsertEventTap,
+            options: .defaultTap,
+            eventsOfInterest: eventMask,
+            callback: { _, type, event, userInfo in
+                guard let userInfo else {
+                    return Unmanaged.passUnretained(event)
+                }
+
+                let controller = Unmanaged<RadialWindowController>.fromOpaque(userInfo).takeUnretainedValue()
+
+                if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+                    Task { @MainActor in
+                        controller.enableMouseEventTapIfNeeded()
+                    }
+                    return Unmanaged.passUnretained(event)
+                }
+
+                guard let kind = MouseTrackingEventKind(cgEventType: type) else {
+                    return Unmanaged.passUnretained(event)
+                }
+
+                let snapshot = MouseEventSnapshot(
+                    typeRawValue: type.rawValue,
+                    quartzX: Double(event.location.x),
+                    quartzY: Double(event.location.y),
+                    scrollDeltaX: event.getDoubleValueField(.scrollWheelEventDeltaAxis2),
+                    scrollDeltaY: event.getDoubleValueField(.scrollWheelEventDeltaAxis1)
+                )
+
+                Task { @MainActor in
+                    controller.handleMouseEventSnapshot(snapshot)
+                }
+
+                if kind == .flagsChanged {
+                    return Unmanaged.passUnretained(event)
+                }
+
+                return nil
+            },
+            userInfo: userInfo
+        ) else {
+            logger.error("Failed to create mouse event tap. Accessibility or Input Monitoring permission may be missing.")
+            appState.statusMessage = "需要辅助功能权限以拦截系统鼠标菜单"
+            return
+        }
+
+        guard let runLoopSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, eventTap, 0) else {
+            logger.error("Failed to create mouse event tap run loop source.")
+            CFMachPortInvalidate(eventTap)
+            appState.statusMessage = "鼠标事件拦截器启动失败"
+            return
+        }
+
+        mouseEventTap = eventTap
+        mouseEventTapRunLoopSource = runLoopSource
+        CFRunLoopAddSource(CFRunLoopGetMain(), runLoopSource, .commonModes)
+        CGEvent.tapEnable(tap: eventTap, enable: true)
+    }
+
+    /**
+     @name stopMouseEventTap
+     @description 导航结束时立即释放 event tap，保证普通 Control-click 和右键菜单恢复系统默认行为。
+     */
+    private func stopMouseEventTap() {
+        if let mouseEventTapRunLoopSource {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), mouseEventTapRunLoopSource, .commonModes)
+            self.mouseEventTapRunLoopSource = nil
+        }
+
+        if let mouseEventTap {
+            CGEvent.tapEnable(tap: mouseEventTap, enable: false)
+            CFMachPortInvalidate(mouseEventTap)
+            self.mouseEventTap = nil
+        }
+    }
+
+    /**
+     @name enableMouseEventTapIfNeeded
+     @description macOS 可能因超时临时禁用 event tap；导航仍打开时尝试重新启用。
+     */
+    private func enableMouseEventTapIfNeeded() {
+        guard panel.isVisible, let mouseEventTap else { return }
+        CGEvent.tapEnable(tap: mouseEventTap, enable: true)
+    }
+
+    /**
      @name handleMouseEvent
      @description 将鼠标事件解释为三段交互：按下建立拖动起点，拖动更新红点，松开按是否命中决定关闭或回中心。
      */
     private func handleMouseEvent(_ event: NSEvent) {
-        hideCursorIfNeeded()
+        keepCursorHidden()
 
         switch event.type {
-        case .leftMouseDown:
+        case .mouseMoved:
+            keepCursorHidden()
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown:
             dragStartPoint = NSEvent.mouseLocation
-            hideCursorIfNeeded()
+            keepCursorHidden()
             menuState.selectedItemID = nil
             menuState.cursorOffset = .zero
-        case .leftMouseDragged:
+        case .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
             updateSelection(for: NSEvent.mouseLocation)
-        case .leftMouseUp:
+        case .leftMouseUp, .rightMouseUp, .otherMouseUp:
             if menuState.selectedItemID == nil {
                 resetNavigationPosition()
             } else {
                 closeNavigationAndExecuteSelectionIfNeeded()
             }
         case .scrollWheel:
-            switchPage(using: event)
+            handleScroll(using: event)
         default:
             break
         }
     }
 
     /**
-     @name switchPage
-     @description 滚轮只切换 8 项一组的菜单分页；不旋转圆环，也不触发菜单动作。
+     @name handleMouseEventSnapshot
+     @description 处理 CGEventTap 回调里提取出的轻量事件。Quartz 回调线程不能直接操作 SwiftUI state，所以先回到 MainActor 再复用导航逻辑。
      */
-    private func switchPage(using event: NSEvent) {
-        let deltaY = event.scrollingDeltaY
-        guard deltaY != 0 else { return }
+    private func handleMouseEventSnapshot(_ snapshot: MouseEventSnapshot) {
+        guard panel.isVisible, let kind = MouseTrackingEventKind(typeRawValue: snapshot.typeRawValue) else { return }
 
-        let pageCount = max(1, Int(ceil(Double(appState.menuConfig.items.count) / Double(pageSize))))
+        keepCursorHidden()
+
+        switch kind {
+        case .flagsChanged:
+            keepCursorHidden()
+        case .mouseMoved:
+            keepCursorHidden()
+        case .mouseDown:
+            dragStartPoint = appKitPoint(fromQuartzPoint: snapshot.quartzPoint)
+            keepCursorHidden()
+            menuState.selectedItemID = nil
+            menuState.cursorOffset = .zero
+        case .mouseDragged:
+            updateSelection(for: appKitPoint(fromQuartzPoint: snapshot.quartzPoint))
+        case .mouseUp:
+            if menuState.selectedItemID == nil {
+                resetNavigationPosition()
+            } else {
+                closeNavigationAndExecuteSelectionIfNeeded()
+            }
+        case .scrollWheel:
+            handleScroll(deltaX: CGFloat(snapshot.scrollDeltaX), deltaY: CGFloat(snapshot.scrollDeltaY))
+        }
+    }
+
+    /**
+     @name handleScroll
+     @description 根据滚轮主方向切换分组或分页：垂直轴切分组，水平轴切当前分组内页。
+     */
+    private func handleScroll(using event: NSEvent) {
+        handleScroll(deltaX: event.scrollingDeltaX, deltaY: event.scrollingDeltaY)
+    }
+
+    private func handleScroll(deltaX: CGFloat, deltaY: CGFloat) {
+        guard deltaX != 0 || deltaY != 0 else { return }
+
+        if abs(deltaX) > abs(deltaY) {
+            switchPage(using: deltaX)
+        } else {
+            switchGroup(using: deltaY)
+        }
+    }
+
+    /**
+     @name switchPage
+     @description 水平滚动只切换当前分组内的 8 槽分页；不触发菜单动作。
+     */
+    private func switchPage(using deltaX: CGFloat) {
+        guard deltaX != 0 else { return }
+
+        let pageCount = currentGroupPageCount()
         guard pageCount > 1 else { return }
 
-        // AppKit 中向下滚动通常是负 delta；按需求，向下从第一页切到第二页。
-        let direction = deltaY < 0 ? 1 : -1
+        // AppKit 中向左滑动通常是负 delta；按“左滑看下一页”的常见分页手感处理。
+        let direction = deltaX < 0 ? 1 : -1
         let nextPageIndex = min(max(menuState.currentPageIndex + direction, 0), pageCount - 1)
         guard nextPageIndex != menuState.currentPageIndex else { return }
 
         menuState.currentPageIndex = nextPageIndex
+        resetCursorTrackingAfterNavigationChange()
+    }
+
+    /**
+     @name switchGroup
+     @description 垂直滚动只切换分组，并把当前分组内页码重置到第一页。
+     */
+    private func switchGroup(using deltaY: CGFloat) {
+        guard deltaY != 0 else { return }
+
+        let groupCount = appState.menuConfig.groups.count
+        guard groupCount > 1 else { return }
+
+        // 向下滚动进入下一个分组，和上一版“向下进入下一页”的方向保持一致。
+        let direction = deltaY < 0 ? 1 : -1
+        let nextGroupIndex = min(max(menuState.currentGroupIndex + direction, 0), groupCount - 1)
+        guard nextGroupIndex != menuState.currentGroupIndex else { return }
+
+        menuState.currentGroupIndex = nextGroupIndex
+        menuState.currentPageIndex = 0
+        showGroupNameBriefly()
+        resetCursorTrackingAfterNavigationChange()
+    }
+
+    private func resetCursorTrackingAfterNavigationChange() {
         menuState.selectedItemID = nil
         menuState.cursorOffset = .zero
         dragStartPoint = nil
-        hideCursorIfNeeded()
+        keepCursorHidden()
+    }
+
+    private func showGroupNameBriefly() {
+        groupNameVisibilityTask?.cancel()
+        menuState.isGroupNameVisible = true
+        groupNameVisibilityTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard !Task.isCancelled else { return }
+            menuState.isGroupNameVisible = false
+        }
     }
 
     /**
@@ -365,7 +584,7 @@ final class RadialWindowController {
         dragStartPoint = nil
         menuState.selectedItemID = nil
         menuState.cursorOffset = .zero
-        hideCursorIfNeeded()
+        keepCursorHidden()
     }
 
     /**
@@ -387,23 +606,46 @@ final class RadialWindowController {
     }
 
     private func currentPageItems() -> [NavigationItem] {
+        let items = currentGroupItems()
         let startIndex = menuState.currentPageIndex * pageSize
-        guard appState.menuConfig.items.indices.contains(startIndex) else {
+        guard items.indices.contains(startIndex) else {
             return []
         }
 
-        let endIndex = min(startIndex + pageSize, appState.menuConfig.items.count)
-        return Array(appState.menuConfig.items[startIndex..<endIndex])
+        let endIndex = min(startIndex + pageSize, items.count)
+        return Array(items[startIndex..<endIndex])
+    }
+
+    private func currentGroupItems() -> [NavigationItem] {
+        guard appState.menuConfig.groups.indices.contains(menuState.currentGroupIndex) else {
+            return []
+        }
+
+        return appState.menuConfig.groups[menuState.currentGroupIndex].items
+    }
+
+    private func currentGroupPageCount() -> Int {
+        max(1, Int(ceil(Double(currentGroupItems().count) / Double(pageSize))))
     }
 
     /**
      @name hideCursorIfNeeded
-     @description 使用 Quartz 按 display 隐藏系统光标；通过状态位避免 hide/show 不平衡。
+     @description 导航开始时隐藏系统光标。NSCursor.hide 和 CGDisplayHideCursor 都需要和 show 成对调用，因此只在状态切换时调用一次。
      */
     private func hideCursorIfNeeded() {
         guard !isCursorHidden else { return }
+        NSCursor.hide()
         CGDisplayHideCursor(cursorDisplayID)
         isCursorHidden = true
+    }
+
+    /**
+     @name keepCursorHidden
+     @description 鼠标事件期间反复设置透明光标。macOS 可能在拖动/辅助点击事件后恢复箭头；Quartz hide/show 仍只成对调用一次，避免关闭后光标恢复异常。
+     */
+    private func keepCursorHidden() {
+        hideCursorIfNeeded()
+        NSCursor.emptyCursor.set()
     }
 
     /**
@@ -413,6 +655,7 @@ final class RadialWindowController {
     private func showCursorIfNeeded() {
         guard isCursorHidden else { return }
         CGDisplayShowCursor(cursorDisplayID)
+        NSCursor.unhide()
         isCursorHidden = false
     }
 
@@ -464,6 +707,26 @@ final class RadialWindowController {
     }
 
     /**
+     @name appKitPoint
+     @description 将 CGEventTap 给出的 Quartz 全局坐标转回 AppKit 坐标，保持和 NSEvent.mouseLocation、窗口定位、命中检测使用同一坐标系。
+     */
+    private func appKitPoint(fromQuartzPoint quartzPoint: CGPoint) -> NSPoint {
+        for screen in NSScreen.screens {
+            let displayID = displayID(for: screen)
+            let displayBounds = CGDisplayBounds(displayID)
+
+            guard displayBounds.contains(quartzPoint) else { continue }
+
+            return NSPoint(
+                x: screen.frame.minX + (quartzPoint.x - displayBounds.minX),
+                y: screen.frame.maxY - (quartzPoint.y - displayBounds.minY)
+            )
+        }
+
+        return NSEvent.mouseLocation
+    }
+
+    /**
      @name displayID
      @description 根据 AppKit 点或屏幕解析 CGDirectDisplayID，用于多屏隐藏光标与坐标转换。
      */
@@ -481,6 +744,69 @@ final class RadialWindowController {
 
     private func screen(for point: NSPoint) -> NSScreen? {
         NSScreen.screens.first { NSMouseInRect(point, $0.frame, false) } ?? NSScreen.main
+    }
+}
+
+private struct MouseEventSnapshot: Sendable {
+    let typeRawValue: UInt32
+    let quartzX: Double
+    let quartzY: Double
+    let scrollDeltaX: Double
+    let scrollDeltaY: Double
+
+    var quartzPoint: CGPoint {
+        CGPoint(x: quartzX, y: quartzY)
+    }
+}
+
+private enum MouseTrackingEventKind: Sendable {
+    case flagsChanged
+    case mouseMoved
+    case mouseDown
+    case mouseDragged
+    case mouseUp
+    case scrollWheel
+
+    init?(cgEventType: CGEventType) {
+        self.init(typeRawValue: cgEventType.rawValue)
+    }
+
+    init?(typeRawValue: UInt32) {
+        switch CGEventType(rawValue: typeRawValue) {
+        case .flagsChanged:
+            self = .flagsChanged
+        case .mouseMoved:
+            self = .mouseMoved
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+            self = .mouseDown
+        case .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
+            self = .mouseDragged
+        case .leftMouseUp, .rightMouseUp, .otherMouseUp:
+            self = .mouseUp
+        case .scrollWheel:
+            self = .scrollWheel
+        default:
+            return nil
+        }
+    }
+
+    static var cgEventMask: CGEventMask {
+        [
+            CGEventType.flagsChanged,
+            CGEventType.mouseMoved,
+            CGEventType.leftMouseDown,
+            .leftMouseDragged,
+            .leftMouseUp,
+            .rightMouseDown,
+            .rightMouseDragged,
+            .rightMouseUp,
+            .otherMouseDown,
+            .otherMouseDragged,
+            .otherMouseUp,
+            .scrollWheel
+        ].reduce(CGEventMask(0)) { mask, type in
+            mask | (CGEventMask(1) << CGEventMask(type.rawValue))
+        }
     }
 }
 

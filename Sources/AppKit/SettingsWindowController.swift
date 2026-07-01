@@ -11,7 +11,7 @@ import SwiftUI
 @MainActor
 final class SettingsWindowController {
     private enum Layout {
-        static let minWindowWidth: CGFloat = 600
+        static let minWindowWidth: CGFloat = 760
         static let minWindowHeight: CGFloat = 590
     }
 
