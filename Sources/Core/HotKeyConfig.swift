@@ -11,7 +11,7 @@ public struct HotKeyConfig: Codable, Equatable, Sendable {
     public var key: String
     public var modifiers: [HotKeyModifier]
 
-    public static let `default` = HotKeyConfig(key: "S", modifiers: [.control])
+    public static let `default` = HotKeyConfig(key: "S", modifiers: [.option])
     public static let supportedKeys = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".map(String.init))
 
     public init(key: String, modifiers: [HotKeyModifier]) {
